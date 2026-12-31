@@ -1,0 +1,143 @@
+name: Backend
+
+# Runs only when the backend changes.
+on:
+  push:
+    branches: [main]
+    paths: ["backend/**", "infra/template.yaml", ".github/workflows/backend.yml"]
+  pull_request:
+    paths: ["backend/**", "infra/template.yaml", ".github/workflows/backend.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# One at a time, and a deploy is never cut off halfway.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    services:
+      db:
+        image: postgres:17-alpine
+        env: { POSTGRES_PASSWORD: test }
+        ports: ["55432:5432"]
+        options: --health-cmd "pg_isready -h 127.0.0.1" --health-interval 3s --health-retries 20
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: backend/**/requirements*.txt
+      - run: pip install -r requirements-dev.txt
+      - run: python -m pytest -q
+      - name: Build the image
+        run: docker build -t leadscout-api .
+
+  deploy:
+    needs: check
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      id-token: write # signs in to AWS without stored keys
+    env:
+      PROJECT: ${{ vars.PROJECT_NAME || 'leadscout' }}
+      AWS_REGION: ${{ vars.AWS_REGION || 'ap-southeast-1' }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Collect settings
+        env:
+          AWS_ROLE_ARN: ${{ vars.AWS_ROLE_ARN }}
+          SiteUrl: ${{ vars.SITE_URL }}
+          DatabaseUrl: ${{ secrets.DATABASE_URL }}
+          NeonAuthBaseUrl: ${{ secrets.NEON_AUTH_BASE_URL }}
+          FernetKey: ${{ secrets.FERNET_KEY }}
+          LinkSecret: ${{ secrets.LINK_SECRET }}
+          GeminiApiKey: ${{ secrets.GEMINI_API_KEY }}
+          DailyAiCap: ${{ vars.DAILY_AI_CAP }}
+          ContactEmail: ${{ secrets.CONTACT_EMAIL }}
+          GooglePlacesKey: ${{ secrets.GOOGLE_PLACES_KEY }}
+          TavilyKey: ${{ secrets.TAVILY_KEY }}
+          GoogleClientId: ${{ secrets.GOOGLE_CLIENT_ID }}
+          GoogleClientSecret: ${{ secrets.GOOGLE_CLIENT_SECRET }}
+          MsClientId: ${{ secrets.MS_CLIENT_ID }}
+          MsClientSecret: ${{ secrets.MS_CLIENT_SECRET }}
+          SheetsServiceAccount: ${{ secrets.SHEETS_SERVICE_ACCOUNT }}
+        run: |
+          python3 - <<'PY'
+          import base64, json, os, sys
+          env = {k: v.strip() for k, v in os.environ.items()}
+          needed = {"AWS_ROLE_ARN": "variable AWS_ROLE_ARN", "SiteUrl": "variable SITE_URL", "DatabaseUrl": "secret DATABASE_URL",
+                    "NeonAuthBaseUrl": "secret NEON_AUTH_BASE_URL", "FernetKey": "secret FERNET_KEY",
+                    "LinkSecret": "secret LINK_SECRET", "GeminiApiKey": "secret GEMINI_API_KEY"}
+          missing = [name for key, name in needed.items() if not env.get(key)]
+          if missing:
+              sys.exit("Add these under Settings > Secrets and variables > Actions: " + ", ".join(missing))
+          env["SiteUrl"] = env["SiteUrl"].rstrip("/")
+          if not env["SiteUrl"].startswith("https://"):
+              sys.exit("SITE_URL must start with https://")
+          try:
+              good = len(base64.urlsafe_b64decode(env["FernetKey"])) == 32
+          except ValueError:
+              good = False
+          if not good:
+              sys.exit("FERNET_KEY must be 32 random bytes in URL-safe base64. docs/setup.md has a command that makes one")
+          if len(env["LinkSecret"]) < 32:
+              sys.exit("LINK_SECRET needs 32 characters or more")
+          keys = ["SiteUrl", "DatabaseUrl", "NeonAuthBaseUrl", "FernetKey", "LinkSecret", "GeminiApiKey", "DailyAiCap", "ContactEmail",
+                  "GooglePlacesKey", "TavilyKey", "GoogleClientId", "GoogleClientSecret", "MsClientId", "MsClientSecret", "SheetsServiceAccount"]
+          with open(os.path.join(env["RUNNER_TEMP"], "params.json"), "w") as f:
+              json.dump([f"{k}={env[k]}" for k in keys if env.get(k)], f)
+          PY
+
+      - uses: aws-actions/configure-aws-credentials@v5
+        with:
+          role-to-assume: ${{ vars.AWS_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - id: ecr
+        uses: aws-actions/amazon-ecr-login@v2
+
+      - name: Build and push the image
+        env:
+          IMAGE: ${{ steps.ecr.outputs.registry }}/${{ env.PROJECT }}:${{ github.sha }}
+        run: |
+          docker buildx build --platform linux/amd64 --provenance=false --push -t "$IMAGE" backend
+          echo "IMAGE=$IMAGE" >> "$GITHUB_ENV"
+
+      - name: Update the database
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+        run: docker run --rm --entrypoint python -e DATABASE_URL "$IMAGE" -m leadscout.migrate
+
+      - name: Deploy
+        run: |
+          python3 - <<'PY'
+          import json, os
+          path = os.path.join(os.environ["RUNNER_TEMP"], "params.json")
+          params = json.load(open(path)) + [f"ProjectName={os.environ['PROJECT']}", f"ImageUri={os.environ['IMAGE']}",
+                                            f"CommitSha={os.environ['GITHUB_SHA'][:7]}"]
+          json.dump(params, open(path, "w"))
+          PY
+          aws cloudformation deploy --stack-name "$PROJECT" --template-file infra/template.yaml \
+            --no-fail-on-empty-changeset --parameter-overrides "file://$RUNNER_TEMP/params.json"
+
+      - name: Check it answers
+        run: |
+          URL=$(aws cloudformation describe-stacks --stack-name "$PROJECT" \
+            --query "Stacks[0].Outputs[?OutputKey=='ApiUrl'].OutputValue" --output text)
+          echo "API address (API_URL in Vercel): $URL" >> "$GITHUB_STEP_SUMMARY"
+          BODY=$(curl -sS --fail --retry 5 --retry-all-errors --max-time 60 "${URL}api/v1/health")
+          echo "$BODY"
+          echo "$BODY" | jq -e --arg sha "${GITHUB_SHA::7}" '.ok == true and .commit == $sha'
