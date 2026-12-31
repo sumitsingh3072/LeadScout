@@ -14,6 +14,9 @@ type AuthEvent = "initial" | "in" | "out";
 type Listener = (event: AuthEvent, session: Session | null) => void;
 
 const VERIFIER = "neon_auth_session_verifier";
+/** True when this page load is the way back from Google. */
+export const backFromGoogle = live && new URLSearchParams(location.search).has(VERIFIER);
+
 const listeners = new Set<Listener>();
 let first: Promise<AuthEvent> | null = null;
 let current: Session | null = null;
