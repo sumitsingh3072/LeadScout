@@ -140,7 +140,7 @@ export function SignUp() {
             </form>
             </>
             )}
-            <p className="mt-5 text-xs leading-relaxed text-soft">By continuing you agree to the <a href="#home" className="underline">Terms</a> and <a href="#home" className="underline">Privacy policy</a>.</p>
+            <p className="mt-5 text-xs leading-relaxed text-soft">By continuing you agree to the <a href="./terms.html" className="underline">Terms</a> and <a href="./privacy.html" className="underline">Privacy policy</a>.</p>
           </div>
         </div>
       </main>

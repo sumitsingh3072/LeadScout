@@ -168,8 +168,8 @@ export function Landing() {
             <a href="#product" className="hover:text-ink">Product</a>
             <a href="#sources" className="hover:text-ink">Lead sources</a>
             <a href="#faq" className="hover:text-ink">FAQ</a>
-            <a href="#home" className="hover:text-ink">Privacy</a>
-            <a href="#home" className="hover:text-ink">Terms</a>
+            <a href="./privacy.html" className="hover:text-ink">Privacy</a>
+            <a href="./terms.html" className="hover:text-ink">Terms</a>
           </div>
           <span>© 2026 LeadScout</span>
         </div>

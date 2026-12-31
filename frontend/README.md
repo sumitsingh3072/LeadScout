@@ -92,6 +92,7 @@ Fill in `.env` (a copy of `.env.example`) for **live mode**:
 | `NEON_AUTH_BASE_URL` | Neon's Auth URL, the same as in `backend/.env`. Without it the build is the demo |
 | `NEON_AUTH_COOKIE_SECRET` | Any random string of 32 characters or more. Signs the session cookie |
 | `API_URL` | Vercel only: the API address the backend deploy prints. Locally Vite sends `/api/v1` to `localhost:8000` |
+| `VITE_CONTACT_EMAIL` | Shown on the privacy and terms pages. Needed online |
 | `VITE_SHEETS_SHARE_EMAIL` | The backend's Google service account address, shown on the Sheets card |
 
 In live mode sign-in goes through Neon Auth (a code by email, or Google) and every screen reads and writes through the API (`src/lib/api.ts`). `src/lib/store.tsx` loads the workspace, and `src/lib/leads.ts` serves the inbox and runs, with one code path for demo and live data. The backend lives in `../backend`; if it runs on a port other than 8000, start Vite with `API_PROXY=http://localhost:<port>`.

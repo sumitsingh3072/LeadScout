@@ -61,6 +61,7 @@ Then **Actions, Backend, Run workflow**. The finished run's summary shows the AP
 | `API_URL` | the API address from step 3 |
 | `NEON_AUTH_BASE_URL` | from step 1 |
 | `NEON_AUTH_COOKIE_SECRET` | a new random key, made with the command in step 3 |
+| `VITE_CONTACT_EMAIL` | an address people can write to. It is public, on the privacy and terms pages |
 
 3. **Settings, Domains**: add the site's address, and create the DNS record Vercel shows.
 

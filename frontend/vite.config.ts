@@ -37,8 +37,11 @@ function neonAuth(): Plugin {
 export default defineConfig(({ mode }) => {
   const env = loadEnv(mode, __dirname, "");
   for (const k of ["NEON_AUTH_BASE_URL", "NEON_AUTH_COOKIE_SECRET"]) if (env[k]) process.env[k] = env[k];
+  // Shown on privacy.html and terms.html.
+  process.env.VITE_CONTACT_EMAIL = env.VITE_CONTACT_EMAIL?.trim() || "contact@example.com";
   return {
     base: "./",
+    build: { rolldownOptions: { input: ["index.html", "privacy.html", "terms.html"] } },
     plugins: [react(), tailwindcss(), neonAuth()],
     resolve: { alias: { "@": path.resolve(__dirname, "./src") } },
     // Without Neon Auth the build is the demo, on sample data.
