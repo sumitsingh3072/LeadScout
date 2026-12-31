@@ -1,0 +1,182 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: LeadScout backend - API and worker functions, job queue and schedules. Deployed by .github/workflows/backend.yml.
+
+Parameters:
+  ProjectName: { Type: String, Default: leadscout }
+  ImageUri: { Type: String }
+  CommitSha: { Type: String }
+  SiteUrl: { Type: String, Description: "The site's address, with https:// and no slash at the end" }
+  NeonAuthBaseUrl: { Type: String }
+  GeminiModelFlash: { Type: String, Default: gemini-flash-latest }
+  GeminiModelLite: { Type: String, Default: gemini-flash-lite-latest }
+  DailyAiCap: { Type: String, Default: "450" }
+  DatabaseUrl: { Type: String, NoEcho: true }
+  FernetKey: { Type: String, NoEcho: true }
+  LinkSecret: { Type: String, NoEcho: true }
+  GeminiApiKey: { Type: String, NoEcho: true }
+  GooglePlacesKey: { Type: String, NoEcho: true, Default: "" }
+  TavilyKey: { Type: String, NoEcho: true, Default: "" }
+  GoogleClientSecret: { Type: String, NoEcho: true, Default: "" }
+  MsClientSecret: { Type: String, NoEcho: true, Default: "" }
+  SheetsServiceAccount: { Type: String, NoEcho: true, Default: "" }
+  GoogleClientId: { Type: String, Default: "" }
+  MsClientId: { Type: String, Default: "" }
+  ContactEmail: { Type: String, Default: "" }
+
+Resources:
+  FailedJobs:
+    Type: AWS::SQS::Queue
+    Properties:
+      QueueName: !Sub "${ProjectName}-jobs-failed"
+      MessageRetentionPeriod: 1209600
+
+  Jobs:
+    Type: AWS::SQS::Queue
+    Properties:
+      QueueName: !Sub "${ProjectName}-jobs"
+      VisibilityTimeout: 180 # longer than the worker's 120 s
+      MessageRetentionPeriod: 86400
+      RedrivePolicy:
+        deadLetterTargetArn: !GetAtt FailedJobs.Arn
+        maxReceiveCount: 8 # Gemini's "slow down" answers come back a few times before a job is given up
+
+  ApiLogs:
+    Type: AWS::Logs::LogGroup
+    Properties: { LogGroupName: !Sub "/aws/lambda/${ProjectName}-api", RetentionInDays: 14 }
+
+  WorkerLogs:
+    Type: AWS::Logs::LogGroup
+    Properties: { LogGroupName: !Sub "/aws/lambda/${ProjectName}-worker", RetentionInDays: 14 }
+
+  Api:
+    Type: AWS::Lambda::Function
+    DependsOn: ApiLogs
+    Properties:
+      FunctionName: !Sub "${ProjectName}-api"
+      PackageType: Image
+      Code: { ImageUri: !Ref ImageUri }
+      Architectures: [x86_64]
+      Role: !Sub "arn:${AWS::Partition}:iam::${AWS::AccountId}:role/${ProjectName}-function"
+      MemorySize: 1024
+      Timeout: 60
+      Environment:
+        Variables:
+          DATABASE_URL: !Ref DatabaseUrl
+          NEON_AUTH_BASE_URL: !Ref NeonAuthBaseUrl
+          APP_URL: !Ref SiteUrl
+          API_URL: !Ref SiteUrl
+          CORS_ORIGINS: !Ref SiteUrl
+          FERNET_KEY: !Ref FernetKey
+          LINK_SECRET: !Ref LinkSecret
+          GEMINI_API_KEY: !Ref GeminiApiKey
+          GEMINI_MODEL_FLASH: !Ref GeminiModelFlash
+          GEMINI_MODEL_LITE: !Ref GeminiModelLite
+          DAILY_AI_CAP: !Ref DailyAiCap
+          GOOGLE_PLACES_KEY: !Ref GooglePlacesKey
+          TAVILY_KEY: !Ref TavilyKey
+          CONTACT_EMAIL: !Ref ContactEmail
+          GOOGLE_CLIENT_ID: !Ref GoogleClientId
+          GOOGLE_CLIENT_SECRET: !Ref GoogleClientSecret
+          MS_CLIENT_ID: !Ref MsClientId
+          MS_CLIENT_SECRET: !Ref MsClientSecret
+          SHEETS_SERVICE_ACCOUNT: !Ref SheetsServiceAccount
+          COMMIT_SHA: !Ref CommitSha
+          JOBS_QUEUE_URL: !Ref Jobs
+          JOBS_QUEUE_ARN: !GetAtt Jobs.Arn
+          SCHEDULER_GROUP: !Ref Schedules
+          SCHEDULER_ROLE_ARN: !Sub "arn:${AWS::Partition}:iam::${AWS::AccountId}:role/${ProjectName}-scheduler"
+
+  Worker:
+    Type: AWS::Lambda::Function
+    DependsOn: WorkerLogs
+    Properties:
+      FunctionName: !Sub "${ProjectName}-worker"
+      PackageType: Image
+      Code: { ImageUri: !Ref ImageUri }
+      ImageConfig: { Command: [leadscout.worker.handler.handler] }
+      Architectures: [x86_64]
+      Role: !Sub "arn:${AWS::Partition}:iam::${AWS::AccountId}:role/${ProjectName}-function"
+      MemorySize: 1024
+      Timeout: 120
+      Environment:
+        Variables: # same as the API's
+          DATABASE_URL: !Ref DatabaseUrl
+          NEON_AUTH_BASE_URL: !Ref NeonAuthBaseUrl
+          APP_URL: !Ref SiteUrl
+          API_URL: !Ref SiteUrl
+          CORS_ORIGINS: !Ref SiteUrl
+          FERNET_KEY: !Ref FernetKey
+          LINK_SECRET: !Ref LinkSecret
+          GEMINI_API_KEY: !Ref GeminiApiKey
+          GEMINI_MODEL_FLASH: !Ref GeminiModelFlash
+          GEMINI_MODEL_LITE: !Ref GeminiModelLite
+          DAILY_AI_CAP: !Ref DailyAiCap
+          GOOGLE_PLACES_KEY: !Ref GooglePlacesKey
+          TAVILY_KEY: !Ref TavilyKey
+          CONTACT_EMAIL: !Ref ContactEmail
+          GOOGLE_CLIENT_ID: !Ref GoogleClientId
+          GOOGLE_CLIENT_SECRET: !Ref GoogleClientSecret
+          MS_CLIENT_ID: !Ref MsClientId
+          MS_CLIENT_SECRET: !Ref MsClientSecret
+          SHEETS_SERVICE_ACCOUNT: !Ref SheetsServiceAccount
+          COMMIT_SHA: !Ref CommitSha
+          JOBS_QUEUE_URL: !Ref Jobs
+          JOBS_QUEUE_ARN: !GetAtt Jobs.Arn
+          SCHEDULER_GROUP: !Ref Schedules
+          SCHEDULER_ROLE_ARN: !Sub "arn:${AWS::Partition}:iam::${AWS::AccountId}:role/${ProjectName}-scheduler"
+
+  WorkerTrigger:
+    Type: AWS::Lambda::EventSourceMapping
+    Properties:
+      EventSourceArn: !GetAtt Jobs.Arn
+      FunctionName: !Ref Worker
+      BatchSize: 1
+      FunctionResponseTypes: [ReportBatchItemFailures]
+      ScalingConfig: { MaximumConcurrency: 2 } # keeps Gemini's free tier under its per-minute limit
+
+  # The app adds a schedule here for each workspace, and one that wakes the outbox.
+  Schedules:
+    Type: AWS::Scheduler::ScheduleGroup
+    Properties:
+      Name: !Ref ProjectName
+
+  Daily:
+    Type: AWS::Scheduler::Schedule
+    Properties:
+      Name: daily
+      GroupName: !Ref Schedules
+      Description: Clean-up, and anything the outbox missed
+      ScheduleExpression: cron(17 3 * * ? *)
+      FlexibleTimeWindow: { Mode: "OFF" }
+      Target:
+        Arn: !GetAtt Jobs.Arn
+        RoleArn: !Sub "arn:${AWS::Partition}:iam::${AWS::AccountId}:role/${ProjectName}-scheduler"
+        Input: '{"kind": "daily"}'
+
+  # Public address: the app checks the sign-in token on every request itself.
+  ApiUrl:
+    Type: AWS::Lambda::Url
+    Properties:
+      TargetFunctionArn: !Ref Api
+      AuthType: NONE
+
+  ApiUrlPermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !Ref Api
+      Action: lambda:InvokeFunctionUrl
+      Principal: "*"
+      FunctionUrlAuthType: NONE
+
+  ApiInvokePermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !Ref Api
+      Action: lambda:InvokeFunction
+      Principal: "*"
+      InvokedViaFunctionUrl: true
+
+Outputs:
+  ApiUrl:
+    Description: Save in Vercel as API_URL
+    Value: !GetAtt ApiUrl.FunctionUrl
