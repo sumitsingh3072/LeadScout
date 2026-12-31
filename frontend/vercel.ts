@@ -10,6 +10,8 @@ const api = process.env.API_URL?.trim().replace(/\/+$/, "");
 
 export const config: VercelConfig = {
   framework: "vite",
+  // Next to the Neon database. Vercel's default is Washington, which adds a trip around the world to each sign-in call.
+  regions: ["sin1"],
   rewrites: api
     ? [
         { source: "/api/auth/:path*", destination: "/api/neon?path=:path*" },
